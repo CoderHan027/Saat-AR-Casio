@@ -92,10 +92,17 @@ const occ = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 0.16, 40).rotateZ(Ma
 occ.scale.set(1, 0.0275, 0.0235); occ.renderOrder = -1; inner.add(occ);
 
 let modelReady = false;
-new GLTFLoader().load('saat_bilek.glb', g => {
+const MODEL_URL = 'saat_bilek.glb?v=3';                 // ?v= forces phones to drop a cached copy
+new GLTFLoader().load(MODEL_URL, g => {
   g.scene.position.z = -LOOP_CENTER_Z;              // put the loop centre at the pivot
   inner.add(g.scene); modelReady = true;
-}, undefined, () => say('Model yüklenemedi (saat_bilek.glb bu sayfayla aynı klasörde olmalı).'));
+}, undefined, async (e) => {
+  modelError = 'Model yüklenemedi';
+  try { const r = await fetch(MODEL_URL, { method: 'HEAD' }); modelError += r.ok ? ' (dosya var, okunamadı: ' + (e && e.message ? e.message : 'bilinmiyor') + ')' : ' (saat_bilek.glb bulunamadı, kod ' + r.status + ')'; }
+  catch (x) { modelError += ' (bağlantı hatası)'; }
+  say(modelError);
+});
+let modelError = '';
 
 let W = 1, H = 1;
 function resize() {
@@ -164,7 +171,7 @@ function update(res) {
   tScale = ppm * cfg.size;
   if (!have) { pivot.position.copy(tPos); pivot.quaternion.copy(tQuat); pivot.scale.setScalar(tScale); have = true; }
   pivot.visible = modelReady;
-  say(modelReady ? 'Saat bileğinde. Oturmuyorsa alttaki ayarları kullan.' : 'Model yükleniyor…');
+  say(modelReady ? 'Saat bileğinde. Oturmuyorsa alttaki ayarları kullan.' : (modelError || 'Model yükleniyor…'));
 }
 
 let lastT = -1;
