@@ -62,7 +62,6 @@
 <script type="module">
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { FilesetResolver, HandLandmarker } from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs';
 
 const $ = id => document.getElementById(id);
@@ -72,7 +71,7 @@ const say = t => { statusEl.textContent = t; };
 // ---------- saved adjustments (per viewer convenience only)
 const store = { get(k, d) { try { const v = localStorage.getItem('bilek2_' + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
                 set(k, v) { try { localStorage.setItem('bilek2_' + k, JSON.stringify(v)); } catch {} } };
-const cfg = { size: store.get('size', 0.8), along: store.get('along', 0.005), depth: store.get('depth', 0),
+const cfg = { size: store.get('size', 0.9), along: store.get('along', 0.005), depth: store.get('depth', 0),
               flipFace: store.get('flipFace', false), flip180: store.get('flip180', false), facing: 'environment' };
 
 // ---------- three.js scene (orthographic, units = CSS pixels)
@@ -80,7 +79,18 @@ const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true 
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.1;
 const scene = new THREE.Scene();
-scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
+{ // bright soft studio: light from above, warm bounce from below (the arm), two soft side panels
+  const c = document.createElement('canvas'); c.width = 512; c.height = 256; const g = c.getContext('2d');
+  const gr = g.createLinearGradient(0, 0, 0, 256);
+  gr.addColorStop(0, '#ffffff'); gr.addColorStop(0.35, '#d9dde2'); gr.addColorStop(0.55, '#9aa0a8'); gr.addColorStop(0.75, '#8d7566'); gr.addColorStop(1, '#6b5547');
+  g.fillStyle = gr; g.fillRect(0, 0, 512, 256);
+  g.fillStyle = 'rgba(255,255,255,.9)'; g.fillRect(40, 60, 70, 80); g.fillRect(300, 50, 90, 90);
+  g.fillStyle = 'rgba(40,44,50,.55)'; g.fillRect(170, 80, 60, 70); g.fillRect(430, 85, 50, 60);
+  const t = new THREE.CanvasTexture(c); t.mapping = THREE.EquirectangularReflectionMapping; t.colorSpace = THREE.SRGBColorSpace;
+  scene.environment = new THREE.PMREMGenerator(renderer).fromEquirectangular(t).texture;
+}
+renderer.localClippingEnabled = true;
+const clipPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);     // hides the part of the bracelet that goes under the wrist
 const camera = new THREE.OrthographicCamera(0, 1, 0, -1, -5000, 5000);
 const pivot = new THREE.Group(); pivot.visible = false; scene.add(pivot);
 const inner = new THREE.Group(); pivot.add(inner);
@@ -89,12 +99,22 @@ const inner = new THREE.Group(); pivot.add(inner);
 const LOOP_CENTER_Z = -0.024;                       // bracelet loop centre in the model (metres, behind the case back)
 const occ = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 0.16, 40).rotateZ(Math.PI / 2),
                            new THREE.MeshBasicMaterial({ colorWrite: false }));
-occ.scale.set(1, 0.0275, 0.0235); occ.renderOrder = -1; inner.add(occ);
+occ.scale.set(1, 0.0275, 0.0235); occ.renderOrder = -2; inner.add(occ);
+{ // soft contact shadow on the skin under the case and the first links
+  const c = document.createElement('canvas'); c.width = c.height = 128; const g = c.getContext('2d');
+  const gr = g.createRadialGradient(64, 64, 18, 64, 64, 64);
+  gr.addColorStop(0, 'rgba(0,0,0,.85)'); gr.addColorStop(0.55, 'rgba(0,0,0,.45)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
+  const sh = new THREE.Mesh(new THREE.PlaneGeometry(0.062, 0.074),
+    new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, opacity: 0.5, depthWrite: false, depthTest: false }));
+  sh.position.set(0.002, -0.003, 0.0245); sh.renderOrder = -1; inner.add(sh);
+}
 
 let modelReady = false;
-const MODEL_URL = 'saat_bilek.glb?v=3';                 // ?v= forces phones to drop a cached copy
+const MODEL_URL = 'saat_bilek.glb?v=4';                 // ?v= forces phones to drop a cached copy
 new GLTFLoader().load(MODEL_URL, g => {
   g.scene.position.z = -LOOP_CENTER_Z;              // put the loop centre at the pivot
+  g.scene.traverse(o => { if (o.isMesh) { o.material.clippingPlanes = [clipPlane]; o.material.needsUpdate = true; } });
   inner.add(g.scene); modelReady = true;
 }, undefined, async (e) => {
   modelError = 'Model yüklenemedi';
@@ -191,8 +211,20 @@ function loop() {
     const ds = Math.abs(tScale - sc) / sc;
     if (ds > 0.015) pivot.scale.setScalar(sc + (tScale - sc) * Math.min(0.4, 0.05 + ds));
   }
+  if (have) {                                         // clip everything deeper than just below the widest point of the loop
+    const nW = new THREE.Vector3(0, 0, 1).applyQuaternion(pivot.quaternion);
+    clipPlane.setFromNormalAndCoplanarPoint(nW, pivot.position.clone().add(nW.clone().multiplyScalar(-0.004 * pivot.scale.x)));
+  }
+  if (++frameNo % 20 === 0 && video.readyState >= 2) {   // match the watch brightness to the room
+    try { lumCtx.drawImage(video, 0, 0, 16, 16); const d = lumCtx.getImageData(0, 0, 16, 16).data; let L = 0;
+      for (let i = 0; i < d.length; i += 4) L += 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2];
+      targetExp = Math.min(1.35, Math.max(0.45, 0.35 + (L / (256 * 255)) * 1.7)); } catch (e) {}
+  }
+  renderer.toneMappingExposure += (targetExp - renderer.toneMappingExposure) * 0.1;
   renderer.render(scene, camera);
 }
+const lumCtx = Object.assign(document.createElement('canvas'), { width: 16, height: 16 }).getContext('2d', { willReadFrequently: true });
+let frameNo = 0, targetExp = 1.0;
 
 // ---------- UI
 $('startBtn').addEventListener('click', async () => {
